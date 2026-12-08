@@ -2,17 +2,18 @@
 
 Computer Architecture experiment report | Name: Weixuan Chen | 8 December 2026
 
-> **Note on scope.** This report is analysis-only, not a hands-on reproduction. My only machine is an Apple Silicon (ARM64)
-> laptop. Both proof-of-concept repositories assigned — [IAIK/meltdown](https://github.com/IAIK/meltdown) and
-> [flxwu/spectre-attack-demo](https://github.com/flxwu/spectre-attack-demo) — contain x86 assembly (`rdtscp`,
-> `clflush`, specific cache-timing constants tuned to x86 cache geometry) and target the x86 speculative-execution
-> and cache microarchitecture. They do not build or run meaningfully on ARM64, and emulating x86 in software (e.g. QEMU
-> user-mode or Rosetta) does not reproduce the attack: both exploits depend on measuring real cache-timing side effects of
-> real speculative execution on the host CPU, which an emulator does not reproduce faithfully enough for the timing
-> channel to work. I do not have access to an x86 machine (Intel or AMD) to install the required old-kernel Linux VM. I
-> raised this with the instructor, who approved submitting an analysis-based report in place of the hands-on
-> reproduction. Sections 3 and 4 below describe what setup would have been required and what, concretely, stopped me,
-> rather than fabricated screenshots.
+> **Note on scope.** This report is analysis-only for both attacks, submitted with the instructor's approval in place of
+> a hands-on run. The available machine is an Apple Silicon (ARM64) laptop. Both proof-of-concept repositories assigned —
+> [IAIK/meltdown](https://github.com/IAIK/meltdown) and [flxwu/spectre-attack-demo](https://github.com/flxwu/spectre-attack-demo)
+> — contain x86 assembly (`rdtscp`, `clflush`, cache-timing constants tuned to x86 cache geometry) and depend on measuring
+> real cache-timing side effects of real speculative execution on the host CPU; neither builds into a meaningful result on
+> ARM64, and emulating x86 in software (QEMU TCG, Rosetta) does not reproduce the timing side channel either. The two
+> exploits are not equally blocked, however: Meltdown needs a genuinely vulnerable x86 CPU running an old, pre-KPTI kernel,
+> which is not available here in any form, local or rented. Spectre variant 1, as implemented in the assigned demo, is a
+> plain user-space program with no special kernel requirement — the demo's own README reports it working on a rented AWS
+> EC2 Xeon instance running a stock Ubuntu Server kernel — so a rented x86 cloud instance is a plausible route to a real
+> Spectre result that was not attempted for this submission. Sections 3 and 4 describe this distinction and the concrete
+> blocker for Meltdown, rather than fabricated screenshots.
 
 A rendered [PDF version](report.pdf) of this report is also included in this repository.
 
@@ -30,8 +31,9 @@ latency, hundreds of cycles). This is the generic **flush+reload** (or evict+rel
 
 ### 1.1 Meltdown (CVE-2017-5754, "rogue data cache load")
 
-Meltdown exploits *out-of-order execution* specifically. On the vulnerable CPUs (Intel, pre-mitigation; some
-early ARM and some older AMD designs are unaffected because they check permissions before dispatching the load), the
+Meltdown exploits *out-of-order execution* specifically. On the vulnerable CPUs (effectively all mainstream Intel x86
+CPUs pre-mitigation, plus some ARM designs sharing the same ordering; AMD's x86 processors are not affected, since they
+check permissions before dispatching the load), the
 CPU allows a load instruction to read from an address the current (unprivileged) process has no permission to read —
 for example, a kernel address mapped into every process's address space for efficiency — before the permission check
 that should fault on it has completed. The result of that illegal load is used, still within the speculative/
@@ -58,23 +60,27 @@ if (x < array1_size)
     y = array2[array1[x] * 4096];
 ```
 
-The attacker first trains the CPU's branch predictor by repeatedly calling this code with an in-bounds `x`,
-so the predictor learns "this branch is usually taken." It then calls it once with an out-of-bounds `x`
-chosen so that `array1[x]` lands on a secret byte elsewhere in the victim's memory. Because the branch
-predictor still predicts "taken" (it hasn't seen the bounds check fail yet, and the actual comparison result and the
-mis-training takes longer to resolve than the predictor's guess), the CPU speculatively executes the body anyway,
-reads the secret byte, and uses it to index `array2`, pulling one specific page of `array2` into
-cache — exactly as in Meltdown's last step. When the real comparison resolves (mispredicted), the CPU rolls back
-architectural state, but the cache line stays warm. A flush+reload scan over `array2`'s 256 candidate pages
-then reveals the secret byte. Variant 2 (branch target injection) instead poisons the CPU's indirect-branch predictor
-so a victim's indirect call or jump speculatively executes attacker-chosen "gadget" code (even across security
-boundaries, e.g. from a guest VM predicting into the hypervisor, or across processes sharing branch-predictor state),
-leaking data the same cache-timing way.
+The attacker first trains the CPU's branch predictor by repeatedly calling this code with an in-bounds `x`, so the
+predictor learns "this branch is usually taken" (the assigned demo trains with five in-bounds calls for every
+out-of-bounds one, chosen with a branch-free bit-twiddling trick rather than an `if`, so as not to tip off the predictor
+itself). Before every training call it also flushes the bounds variable (`array1_size`) from cache with `clflush`, so
+the comparison `x < array1_size` is slowed by a cache miss; this widens the speculative window in which the predicted
+branch runs before the real comparison resolves. It then calls the code once with an out-of-bounds `x` chosen so that
+`array1[x]` lands on a secret byte elsewhere in the process's memory (the assigned demo computes this offset directly
+from the address of a global secret string, within the same process — it demonstrates the mechanism rather than a real
+privilege boundary). Because the branch predictor still predicts "taken", the CPU speculatively executes the body
+anyway, reads the secret byte, and uses it to index `array2`, pulling one specific page of `array2` into cache —
+exactly as in Meltdown's last step. When the real comparison resolves (mispredicted), the CPU rolls back architectural
+state, but the cache line stays warm. A flush+reload scan over `array2`'s 256 candidate pages then reveals the secret
+byte. Variant 2 (branch target injection) instead poisons the CPU's indirect-branch predictor so a victim's indirect
+call or jump speculatively executes attacker-chosen "gadget" code (even across security boundaries, e.g. from a guest
+VM predicting into the hypervisor, or across processes sharing branch-predictor state), leaking data the same
+cache-timing way.
 
 ### 1.3 Meltdown vs. Spectre, in one line
 
 Meltdown lets unprivileged code read memory it has no architectural right to via a CPU out-of-order bug and is
-fixed cheaply in software (kernel page-table isolation); Spectre abuses the branch predictor to make *correct,
+fixed relatively cheaply in software (kernel page-table isolation); Spectre abuses the branch predictor to make *correct,
 privilege-respecting* victim code speculatively leak its own secrets, which is much harder to fix in general because
 the vulnerable code pattern (a bounds check before an array access) is everywhere, and the fix generally needs
 per-pattern compiler mitigations or hardware changes rather than one kernel patch.
@@ -84,34 +90,37 @@ per-pattern compiler mitigations or hardware changes rather than one kernel patc
 | Repository | What it demonstrates | x86-specific elements that block an ARM64 run |
 |---|---|---|
 | [IAIK/meltdown](https://github.com/IAIK/meltdown) (the original PoC authors' code) | End-to-end Meltdown: `kaslr_offset` (find the physical-map offset), `reliability` (flush+reload success rate), `physical_reader` (read one physical address via the bug), `libkdump` and `memdump` (dump a range). | Inline x86 assembly for `rdtscp`/`mfence` timing and `clflush`; relies on the x86 TSX instruction set (`xbegin`/`xend`) or `signal`+`sigsetjmp` to suppress the SIGSEGV from the illegal load, which in turn relies on the x86 permission-check-after-dispatch bug that does not exist on Apple Silicon's CPU design; cache-set/way constants tuned to Intel's cache geometry. |
-| [flxwu/spectre-attack-demo](https://github.com/flxwu/spectre-attack-demo) | Variant-1 Spectre: branch-predictor training loop plus flush+reload read-out of a string baked into the victim function's stack. | Same `rdtscp`/`clflush` timing primitives (no ARM64 equivalent instructions used in the code); the branch-misprediction speculation window it relies on is specific to the x86 CPU's predictor and pipeline depth, so the hand-tuned cache-hit/miss threshold would need to be re-derived for a different microarchitecture even if the assembly were ported. |
+| [flxwu/spectre-attack-demo](https://github.com/flxwu/spectre-attack-demo) | Variant-1 Spectre: branch-predictor training loop (with `clflush` on the bounds variable) plus flush+reload read-out of two global string constants ("This is some sample sensitive data", "This is some other sample sensitive data") stored in the process's own data/rodata section, not the stack. | Same `rdtscp`/`clflush` timing primitives (no ARM64 equivalent instructions used in the code); the branch-misprediction speculation window it relies on is specific to the x86 CPU's predictor and pipeline depth, so the hand-tuned cache-hit/miss threshold would need to be re-derived for a different microarchitecture even if the assembly were ported. Unlike Meltdown's demo, this one needs no special kernel version, and its own README reports it running on a rented x86 cloud instance. |
 
 ## 3. Experiment setup attempted, and what stopped it
 
-**What I tried.** I confirmed my only machine is an Apple M3 (ARM64) MacBook. I checked for a virtualization
-route: Docker Desktop is installed, which on Apple Silicon runs Linux guests, but only as ARM64 containers/VMs (it uses
-Apple's own Hypervisor.framework and ships an ARM64 Linux kernel); it has no option to boot an x86_64 kernel. A
-software x86 emulator (e.g. QEMU's `x86_64` system emulation with TCG, not KVM) can run an x86_64 Linux
-kernel and could plausibly compile and launch the PoC binaries, but this does not solve the actual problem: Meltdown
-and Spectre read out *real* cache-timing side effects of *real* speculative execution in the host CPU's
-pipeline. QEMU's TCG translates and interprets guest instructions; it does not speculatively execute a bogus load the
-way a real x86 core does, nor does it reproduce x86 cache-line timing, so flush+reload inside such a VM would measure
-the emulator's own interpreter overhead, not a cache hit/miss — the proof-of-concept would compile and "run" without
-error but would not leak any secret, which would misleadingly look like "it ran and produced no useful result" rather
-than clearly failing.
+**Setup considered.** The available machine is an Apple M3 (ARM64) MacBook. Docker Desktop on Apple Silicon runs only
+ARM64 Linux guests (Apple's own Hypervisor.framework, no x86_64 kernel option). A software x86 emulator (e.g. QEMU's
+`x86_64` system emulation with TCG, not hardware-assisted virtualization) can compile and launch the PoC binaries, but
+does not solve the underlying problem for either exploit: both read out real cache-timing side effects of real
+speculative execution in the host CPU's pipeline, and TCG interprets guest instructions rather than speculatively
+executing them, so flush+reload inside such a VM would measure interpreter overhead, not a genuine cache hit/miss — it
+would compile and "run" without error but leak nothing, which would misleadingly look like a working but inconclusive
+run rather than a clear failure.
 
-**Problem encountered.** No x86 (Intel or AMD) hardware available to me, and the two required old-kernel Ubuntu
-images (both PoCs need a kernel from before the respective patches, i.e. pre-4.15 for Meltdown's KPTI fix and a CPU
-microcode predating the Spectre mitigations) need to run on real x86 hardware or an x86 hypervisor with virtualization
-assist (VT-x/AMD-V), neither of which Apple Silicon provides for x86 guests.
+**Meltdown.** IAIK/meltdown needs a CPU on which the out-of-order permission-check bug is actually present
+(effectively unpatched, pre-2018-era Intel silicon) and an old, pre-KPTI (pre-4.15) kernel running natively on that
+CPU. No such hardware is available locally, and a generic current-generation x86 cloud instance would not reproduce the
+bug either, since current cloud CPUs are patched in hardware or run KPTI by default. This is a hardware blocker, not a
+setup choice.
 
-**How I tried to fix it.** I checked for a spare Intel/AMD machine (none available), asked whether a cloud
-x86 VM would be an acceptable substitute given the assignment's "use a Linux virtual machine" wording, and contacted
-the instructor directly about the hardware constraint. The instructor approved submitting this analysis-only report
-instead of a hands-on run.
+**Spectre.** flxwu/spectre-attack-demo is less restrictive: variant 1 runs as an ordinary user-space process with no
+privileged kernel feature and no special kernel version — its own README reports it working on both a personal laptop
+and a rented AWS EC2 Xeon E5-2676 v3 instance running stock Ubuntu Server 16.04. A rented x86 cloud instance is
+therefore a plausible route to a real result; this was not attempted for this submission, so no result was collected —
+not because it is categorically impossible on x86 hardware in general, as the note above for Meltdown is.
 
-**Does it work at the end?** No experiment was run, by agreement with the instructor; see the note above and the
-honest statement of limitation here rather than a fabricated result.
+**How the limitation was addressed.** No spare Intel/AMD machine was available; the instructor approved submitting an
+analysis-only report in place of a hands-on run.
+
+**Does it work at the end?** No experiment was run for this submission. The distinction above matters: for Meltdown
+this reflects a genuine hardware blocker, while for Spectre it reflects a route (a rented x86 cloud instance) that was
+not pursued rather than one that is unavailable.
 
 ## 4. Results
 
@@ -119,15 +128,16 @@ None collected. Had the environment been available, the expected observable resu
 own documentation and published write-ups of this PoC, would have been: for Meltdown, a reliability percentage from
 the `reliability` binary (reported by the authors as close to 100% flush+reload accuracy per byte on a
 vulnerable, unpatched Intel CPU with a known physical-map offset) and a successfully recovered secret string from
-`physical_reader`/`memdump`; for Spectre, the demo's own hard-coded secret strings ("This is
-secret data." or similar in the `flxwu` fork) printed back out by the attacker-side read, byte by byte,
+`physical_reader`/`memdump`; for Spectre, the demo's own hard-coded secret strings ("This is some sample sensitive
+data" and "This is some other sample sensitive data") printed back out by the attacker-side read, byte by byte,
 despite never being read through a legitimate, in-bounds array access.
 
 ## 5. Discussion: how these attacks are fixed
 
 ### 5.1 Meltdown fixes
 
-- **Software (used immediately, 2018, cheap but has a performance cost):** *Kernel Page-Table Isolation (KPTI)*.
+- **Software (used immediately, 2018, relatively cheap to deploy but not free at runtime):** *Kernel Page-Table
+  Isolation (KPTI)*.
   The kernel address space is no longer mapped into user-mode page tables at all (previously it was mapped but marked
   privileged, which is exactly what the out-of-order bug bypasses). Switching between user and kernel mode now also
   switches page tables, which costs extra TLB flushes and syscall/interrupt overhead (reported overhead ranged roughly
