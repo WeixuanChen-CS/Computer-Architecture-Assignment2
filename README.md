@@ -2,18 +2,19 @@
 
 Computer Architecture experiment report | Name: Weixuan Chen | 8 December 2026
 
-> **Note on scope.** This report is analysis-only for both attacks, submitted with the instructor's approval in place of
-> a hands-on run. The available machine is an Apple Silicon (ARM64) laptop. Both proof-of-concept repositories assigned —
+> **Note on scope.** This report is analysis-only for Meltdown, and includes a real, reproduced run for Spectre. The
+> available local machine is an Apple Silicon (ARM64) laptop. Both proof-of-concept repositories assigned —
 > [IAIK/meltdown](https://github.com/IAIK/meltdown) and [flxwu/spectre-attack-demo](https://github.com/flxwu/spectre-attack-demo)
 > — contain x86 assembly (`rdtscp`, `clflush`, cache-timing constants tuned to x86 cache geometry) and depend on measuring
 > real cache-timing side effects of real speculative execution on the host CPU; neither builds into a meaningful result on
 > ARM64, and emulating x86 in software (QEMU TCG, Rosetta) does not reproduce the timing side channel either. The two
 > exploits are not equally blocked, however: Meltdown needs a genuinely vulnerable x86 CPU running an old, pre-KPTI kernel,
-> which is not available here in any form, local or rented. Spectre variant 1, as implemented in the assigned demo, is a
-> plain user-space program with no special kernel requirement — the demo's own README reports it working on a rented AWS
-> EC2 Xeon instance running a stock Ubuntu Server kernel — so a rented x86 cloud instance is a plausible route to a real
-> Spectre result that was not attempted for this submission. Sections 3 and 4 describe this distinction and the concrete
-> blocker for Meltdown, rather than fabricated screenshots.
+> which is not available anywhere, local or rented, so that part remains analysis-only. Spectre variant 1, as implemented
+> in the assigned demo, is a plain user-space program with no special kernel requirement — the demo's own README reports
+> it working on a rented AWS EC2 Xeon instance running a stock Ubuntu Server kernel — so a rented x86 cloud instance (a
+> Google Cloud Compute Engine `e2-small` VM, Ubuntu 22.04, Intel Xeon) was provisioned and used to actually run it.
+> Sections 3 and 4 give the setup and the real captured output for Spectre, and the concrete hardware blocker for
+> Meltdown, rather than fabricated screenshots.
 
 A rendered [PDF version](report.pdf) of this report is also included in this repository.
 
@@ -112,25 +113,51 @@ setup choice.
 **Spectre.** flxwu/spectre-attack-demo is less restrictive: variant 1 runs as an ordinary user-space process with no
 privileged kernel feature and no special kernel version — its own README reports it working on both a personal laptop
 and a rented AWS EC2 Xeon E5-2676 v3 instance running stock Ubuntu Server 16.04. A rented x86 cloud instance is
-therefore a plausible route to a real result; this was not attempted for this submission, so no result was collected —
-not because it is categorically impossible on x86 hardware in general, as the note above for Meltdown is.
+therefore a plausible route to a real result, and this was attempted for this submission: a Google Cloud Compute Engine
+VM (`e2-small`, Ubuntu 22.04 LTS, Intel Xeon CPU @ 2.20GHz, `x86_64`) was provisioned, the demo's unmodified
+`spectre.c` was compiled with `gcc -O0 -o spectre_built spectre.c`, and the resulting binary was run directly over
+SSH. The VM was deleted immediately afterward to stop billing.
 
-**How the limitation was addressed.** No spare Intel/AMD machine was available; the instructor approved submitting an
-analysis-only report in place of a hands-on run.
+**How the limitation was addressed.** No spare Intel/AMD machine was available locally. For Meltdown, the instructor
+approved submitting an analysis-only report in place of a hands-on run, since no vulnerable pre-KPTI x86 CPU exists
+anywhere to rent. For Spectre, a rented x86 cloud VM removed the blocker entirely, so a real run was done instead of
+relying on the approval.
 
-**Does it work at the end?** No experiment was run for this submission. The distinction above matters: for Meltdown
-this reflects a genuine hardware blocker, while for Spectre it reflects a route (a rented x86 cloud instance) that was
-not pursued rather than one that is unavailable.
+**Does it work at the end?** Meltdown: no experiment was run, for the hardware-blocker reason above. Spectre: yes —
+the attack was run on real x86 hardware and recovered the secret string byte by byte (Section 4).
 
 ## 4. Results
 
-None collected. Had the environment been available, the expected observable results, based on the repositories'
-own documentation and published write-ups of this PoC, would have been: for Meltdown, a reliability percentage from
-the `reliability` binary (reported by the authors as close to 100% flush+reload accuracy per byte on a
-vulnerable, unpatched Intel CPU with a known physical-map offset) and a successfully recovered secret string from
-`physical_reader`/`memdump`; for Spectre, the demo's own hard-coded secret strings ("This is some sample sensitive
-data" and "This is some other sample sensitive data") printed back out by the attacker-side read, byte by byte,
-despite never being read through a legitimate, in-bounds array access.
+**Meltdown.** None collected — no experiment was run, since no vulnerable pre-KPTI x86 CPU was available (Section 3).
+Had the environment been available, the expected result, based on IAIK's own published write-ups, would have been a
+reliability percentage from the `reliability` binary (reported by the authors as close to 100% flush+reload accuracy
+per byte on vulnerable, unpatched hardware with a known physical-map offset) and a successfully recovered secret
+string from `physical_reader`/`memdump`.
+
+**Spectre.** A real result was collected on the rented x86 instance. The unmodified demo recovered the secret string
+"This is some sample sensitive data" from the process's own data/rodata section, through the mis-trained branch and a
+flush+reload scan, byte by byte, via a malicious out-of-bounds index `x` — exactly the mechanism described in Section
+1.2. A representative excerpt of the raw output (one line per leaked byte; `Success` marks a byte the demo's own
+confidence threshold accepted outright, `Unclear` a byte it printed at lower confidence, though in every line below the
+top-scoring candidate is still the correct byte):
+
+```
+Reading 100 bytes:
+Reading at malicious_x = 0xffffffffffffdfc8... Unclear: 0x54=’T’ score=997 (second best: 0x02 score=787)
+Reading at malicious_x = 0xffffffffffffdfc9... Unclear: 0x68=’h’ score=998 (second best: 0x02 score=845)
+Reading at malicious_x = 0xffffffffffffdfca... Unclear: 0x69=’i’ score=999 (second best: 0x02 score=846)
+Reading at malicious_x = 0xffffffffffffdfcb... Unclear: 0x73=’s’ score=999 (second best: 0x02 score=849)
+Reading at malicious_x = 0xffffffffffffdfcc... Unclear: 0x20=’ ’ score=998 (second best: 0x02 score=841)
+...
+Reading at malicious_x = 0xffffffffffffdfe0... Success: 0x69=’i’ score=21 (second best: 0x02 score=8)
+...
+```
+
+(full 100-line log in `spectre_run_full.log`, included in the submission.) Decoding the top-scoring byte at every
+offset spells out `This is some sample sensitive data`, then the second secret string, then some adjacent
+static/format strings from the binary's own data section — the demo reads a fixed 100-byte run starting at the first
+secret's address rather than stopping at its length, so it leaks whatever follows it in memory too, which matches the
+source and is expected, not an error.
 
 ## 5. Discussion: how these attacks are fixed
 
