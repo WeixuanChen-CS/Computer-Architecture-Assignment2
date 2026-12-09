@@ -168,12 +168,20 @@ source and is expected, not an error.
 VM (same zone, same `e2-small` machine type, freshly created) was used to capture `uname -a`, `lscpu` and
 `gcc --version` output, saved as `spectre_vm_environment.txt` in the submission. It confirms `x86_64`, an
 "Intel(R) Xeon(R) CPU @ 2.20GHz" (model 79, i.e. a Broadwell-generation Xeon E5 v4-family part, under KVM
-virtualization), and GCC 11.4.0. There is no terminal screenshot, since the commands ran over a non-interactive SSH
-session rather than inside a visible terminal window; the saved raw command output is the verifiable record instead.
-`lscpu`'s own vulnerability line reads "Spectre v1: Mitigation; usercopy/swapgs barriers and __user pointer
-sanitization" — this hardens the user/kernel syscall boundary specifically, and does not block this demo, since its
-"victim" code and secret both live in the same unprivileged process rather than crossing that boundary (consistent
-with Section 1.2's note that it demonstrates the mechanism rather than a real privilege boundary).
+virtualization), and GCC 11.4.0. `lscpu`'s own vulnerability line reads "Spectre v1: Mitigation; usercopy/swapgs
+barriers and __user pointer sanitization" — this hardens the user/kernel syscall boundary specifically, and does not
+block this demo, since its "victim" code and secret both live in the same unprivileged process rather than crossing
+that boundary (consistent with Section 1.2's note that it demonstrates the mechanism rather than a real privilege
+boundary). A third, identically configured VM was then used to run the build and the PoC live in a visible terminal
+session, so a real screenshot could be taken, showing the SSH command, `uname -a`, the `lscpu` model line, and the live
+leaked bytes all in one frame:
+
+![Terminal screenshot: SSH to the x86 cloud VM, uname -a, lscpu model line, and live Spectre PoC byte-leak output](spectre_run_screenshot.png)
+
+Screenshot of the actual terminal session on the rented x86 VM (`spectre_run_screenshot.png`, included in the
+submission). This run happened not to cross the demo's own "Success" confidence threshold on any byte in the lines
+shown, but the top-scoring byte at every offset still matches the known secret, consistent with the reliability data
+below.
 
 **Reliability across repeated runs.** The same unmodified binary was run 5 times on that second VM. By the demo's own
 confidence threshold, the number of the 100 bytes marked `Success` varied a lot between runs (11, 6, 8, 2, then 4 out
