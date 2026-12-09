@@ -1,0 +1,80 @@
+Environment evidence for the Spectre PoC run, captured on a second, identically-configured
+Google Cloud Compute Engine VM (spectre-demo-vm2, e2-small, us-central1-a) on 2026-12-08,
+after the original VM used for the run quoted in report.pdf had already been deleted.
+This is not interactive-terminal output (the commands were run over a non-interactive SSH
+session, not inside a visible terminal window), so there is no screenshot; the raw command
+output below is the verifiable record instead.
+
+=== uname -a ===
+Linux spectre-demo-vm2 6.8.0-1077-gcp #85~22.04.1-Ubuntu SMP Thu Dec  3 11:18:07 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+
+=== lscpu ===
+Architecture:                            x86_64
+CPU op-mode(s):                          32-bit, 64-bit
+Address sizes:                           46 bits physical, 48 bits virtual
+Byte Order:                              Little Endian
+CPU(s):                                  2
+On-line CPU(s) list:                     0,1
+Vendor ID:                               GenuineIntel
+Model name:                              Intel(R) Xeon(R) CPU @ 2.20GHz
+CPU family:                              6
+Model:                                   79
+Thread(s) per core:                      2
+Core(s) per socket:                      1
+Socket(s):                               1
+Stepping:                                0
+BogoMIPS:                                4400.40
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch pti ssbd ibrs ibpb stibp fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat md_clear arch_capabilities
+Hypervisor vendor:                       KVM
+Virtualization type:                     full
+L1d cache:                               32 KiB (1 instance)
+L1i cache:                               32 KiB (1 instance)
+L2 cache:                                256 KiB (1 instance)
+L3 cache:                                55 MiB (1 instance)
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0,1
+Vulnerability Gather data sampling:      Not affected
+Vulnerability Indirect target selection: Mitigation; Aligned branch/return thunks
+Vulnerability Itlb multihit:             Not affected
+Vulnerability L1tf:                      Mitigation; PTE Inversion
+Vulnerability Mds:                       Mitigation; Clear CPU buffers; SMT Host state unknown
+Vulnerability Meltdown:                  Mitigation; PTI
+Vulnerability Mmio stale data:           Vulnerable: Clear CPU buffers attempted, no microcode; SMT Host state unknown
+Vulnerability Reg file data sampling:    Not affected
+Vulnerability Retbleed:                  Mitigation; IBRS
+Vulnerability Spec rstack overflow:      Not affected
+Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
+Vulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:                Mitigation; IBRS; IBPB conditional; STIBP conditional; RSB filling; PBRSB-eIBRS Not affected; BHI SW loop, KVM SW loop
+Vulnerability Srbds:                     Not affected
+Vulnerability Tsa:                       Not affected
+Vulnerability Tsx async abort:           Mitigation; Clear CPU buffers; SMT Host state unknown
+Vulnerability Vmscape:                   Not affected
+
+=== gcc --version ===
+gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+Copyright (C) 2021 Free Software Foundation, Inc.
+
+=== Reliability check: 5 independent runs of the same unmodified binary ===
+Per the demo's own confidence threshold ("Success" vs "Unclear" markers):
+  run 1: 11 / 100 bytes marked Success
+  run 2: 6 / 100 bytes marked Success
+  run 3: 8 / 100 bytes marked Success
+  run 4: 2 / 100 bytes marked Success
+  run 5: 4 / 100 bytes marked Success
+
+Per the actual top-scoring byte at each offset, checked against the known 34-character
+secret "This is some sample sensitive data" (ground truth, since the secret is hard-coded
+in the demo's own source):
+  run 1: 34/34 bytes correctly recovered
+  run 2: 34/34 bytes correctly recovered
+  run 3: 34/34 bytes correctly recovered
+  run 4: 34/34 bytes correctly recovered
+  run 5: 34/34 bytes correctly recovered
+
+Note on the kernel's own Spectre v1 line above ("Mitigation; usercopy/swapgs barriers and
+__user pointer sanitization"): this hardens the user/kernel syscall boundary specifically.
+It does not block this demo, because the demo's "victim" code and its secret both live in
+the same unprivileged process (Section 1.2 of the report already notes this: "it
+demonstrates the mechanism rather than a real privilege boundary") — there is no syscall
+boundary here for that kernel mitigation to protect.

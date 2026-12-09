@@ -8,8 +8,10 @@ Computer Architecture experiment report | Name: Weixuan Chen | 8 December 2026
 > — contain x86 assembly (`rdtscp`, `clflush`, cache-timing constants tuned to x86 cache geometry) and depend on measuring
 > real cache-timing side effects of real speculative execution on the host CPU; neither builds into a meaningful result on
 > ARM64, and emulating x86 in software (QEMU TCG, Rosetta) does not reproduce the timing side channel either. The two
-> exploits are not equally blocked, however: Meltdown needs a genuinely vulnerable x86 CPU running an old, pre-KPTI kernel,
-> which is not available anywhere, local or rented, so that part remains analysis-only. Spectre variant 1, as implemented
+> exploits are not equally blocked, however: Meltdown needs a genuinely vulnerable x86 CPU running an old, pre-KPTI kernel;
+> no such environment was found for this submission (older-generation cloud instances may still be vulnerable depending
+> on the underlying hardware and virtualization layer, which was not something this search could confirm either way),
+> so that part remains analysis-only. Spectre variant 1, as implemented
 > in the assigned demo, is a plain user-space program with no special kernel requirement — the demo's own README reports
 > it working on a rented AWS EC2 Xeon instance running a stock Ubuntu Server kernel — so a rented x86 cloud instance (a
 > Google Cloud Compute Engine `e2-small` VM, Ubuntu 22.04, Intel Xeon) was provisioned and used to actually run it.
@@ -107,8 +109,11 @@ run rather than a clear failure.
 **Meltdown.** IAIK/meltdown needs a CPU on which the out-of-order permission-check bug is actually present
 (effectively unpatched, pre-2018-era Intel silicon) and an old, pre-KPTI (pre-4.15) kernel running natively on that
 CPU. No such hardware is available locally, and a generic current-generation x86 cloud instance would not reproduce the
-bug either, since current cloud CPUs are patched in hardware or run KPTI by default. This is a hardware blocker, not a
-setup choice.
+bug either, since current cloud CPUs are patched in hardware or run KPTI by default. An older-generation cloud instance
+(e.g. an early Haswell/Broadwell-era AWS instance type) running an old kernel might still be vulnerable, but whether
+that is actually reachable depends on the hypervisor and the provider's own microcode/firmware patching, which this
+report did not verify either way; no usable environment was found for this submission, so this is reported as a
+blocker for this attempt rather than a categorical impossibility.
 
 **Spectre.** flxwu/spectre-attack-demo is less restrictive: variant 1 runs as an ordinary user-space process with no
 privileged kernel feature and no special kernel version — its own README reports it working on both a personal laptop
@@ -119,9 +124,9 @@ VM (`e2-small`, Ubuntu 22.04 LTS, Intel Xeon CPU @ 2.20GHz, `x86_64`) was provis
 SSH. The VM was deleted immediately afterward to stop billing.
 
 **How the limitation was addressed.** No spare Intel/AMD machine was available locally. For Meltdown, the instructor
-approved submitting an analysis-only report in place of a hands-on run, since no vulnerable pre-KPTI x86 CPU exists
-anywhere to rent. For Spectre, a rented x86 cloud VM removed the blocker entirely, so a real run was done instead of
-relying on the approval.
+approved submitting an analysis-only report in place of a hands-on run, since no usable vulnerable pre-KPTI x86
+environment was found. For Spectre, a rented x86 cloud VM removed the blocker entirely, so a real run was done instead
+of relying on the approval.
 
 **Does it work at the end?** Meltdown: no experiment was run, for the hardware-blocker reason above. Spectre: yes —
 the attack was run on real x86 hardware and recovered the secret string byte by byte (Section 4).
@@ -158,6 +163,25 @@ offset spells out `This is some sample sensitive data`, then the second secret s
 static/format strings from the binary's own data section — the demo reads a fixed 100-byte run starting at the first
 secret's address rather than stopping at its length, so it leaks whatever follows it in memory too, which matches the
 source and is expected, not an error.
+
+**Environment evidence.** The original VM was deleted right after the run above, so a second, identically configured
+VM (same zone, same `e2-small` machine type, freshly created) was used to capture `uname -a`, `lscpu` and
+`gcc --version` output, saved as `spectre_vm_environment.txt` in the submission. It confirms `x86_64`, an
+"Intel(R) Xeon(R) CPU @ 2.20GHz" (model 79, i.e. a Broadwell-generation Xeon E5 v4-family part, under KVM
+virtualization), and GCC 11.4.0. There is no terminal screenshot, since the commands ran over a non-interactive SSH
+session rather than inside a visible terminal window; the saved raw command output is the verifiable record instead.
+`lscpu`'s own vulnerability line reads "Spectre v1: Mitigation; usercopy/swapgs barriers and __user pointer
+sanitization" — this hardens the user/kernel syscall boundary specifically, and does not block this demo, since its
+"victim" code and secret both live in the same unprivileged process rather than crossing that boundary (consistent
+with Section 1.2's note that it demonstrates the mechanism rather than a real privilege boundary).
+
+**Reliability across repeated runs.** The same unmodified binary was run 5 times on that second VM. By the demo's own
+confidence threshold, the number of the 100 bytes marked `Success` varied a lot between runs (11, 6, 8, 2, then 4 out
+of 100), but checking the actual top-scoring byte at each offset against the known 34-byte secret "This is some sample
+sensitive data" (the ground truth, since it is hard-coded in the demo's own source) gives 34/34 correct on every one
+of the 5 runs. So the demo's own `Success` marker, which requires a large score margin, is a conservative lower bound
+on reliability here; the byte the attack actually settles on is far more often right than that marker alone suggests,
+at least for this short, single-string target on this hardware.
 
 ## 5. Discussion: how these attacks are fixed
 
